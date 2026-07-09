@@ -1,0 +1,43 @@
+[run]
+since_hours = 24
+top_n = 10
+max_results_per_category = 250
+exclude_previously_reported = true
+data_dir = "data_quantum_chemistry"
+report_dir = "reports_quantum_chemistry"
+timezone = "Asia/Shanghai"
+
+[openalex]
+mailto = ""
+cache_ttl_days = 30
+request_delay_seconds = 0.12
+
+[semantic_scholar]
+enabled = true
+api_key_env = "S2_API_KEY"
+request_delay_seconds = 1.0
+
+[summary]
+model = "gpt-4.1-mini"
+max_pdf_chars = 70000
+
+[[topics]]
+name = "quantum_chemistry"
+enabled = true
+categories = ["physics.chem-ph", "physics.comp-ph", "quant-ph"]
+include_keywords = [
+  "quantum chemistry",
+  "coupled cluster",
+  "configuration interaction",
+  "moller-plesset",
+  "ccsd",
+  "ccsd(t)",
+  "density functional theory",
+  "exchange-correlation",
+  "basis set",
+  "excited state",
+  "electronic structure"
+]
+exclude_keywords = []
+min_keyword_matches = 1
+

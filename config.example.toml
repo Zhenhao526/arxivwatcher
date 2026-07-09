@@ -1,0 +1,60 @@
+[run]
+since_hours = 24
+top_n = 10
+max_results_per_category = 200
+exclude_previously_reported = true
+data_dir = "data"
+report_dir = "reports"
+timezone = "Asia/Shanghai"
+
+[openalex]
+# OpenAlex 建议填写 mailto，方便对方联系高频使用者；也可能改善服务稳定性。
+mailto = ""
+cache_ttl_days = 30
+request_delay_seconds = 0.12
+
+[semantic_scholar]
+# 优先使用 Semantic Scholar 按 arXiv ID 查询论文作者，因为它能减少同名作者错配。
+# 如果你有 S2 API key，可设置环境变量 S2_API_KEY；没有也可以低频使用公开接口。
+enabled = true
+api_key_env = "S2_API_KEY"
+request_delay_seconds = 1.0
+
+[summary]
+# 设置 OPENAI_API_KEY 后，summarize 命令会调用 Responses API 生成总结。
+# 也可以通过环境变量 OPENAI_MODEL 覆盖。
+model = "gpt-4.1-mini"
+max_pdf_chars = 70000
+
+[[topics]]
+name = "robot_learning"
+enabled = true
+categories = ["cs.RO", "cs.LG", "cs.AI"]
+include_keywords = [
+  "robot learning",
+  "diffusion policy",
+  "imitation learning",
+  "embodied ai",
+  "world model",
+  "reinforcement learning"
+]
+exclude_keywords = [
+  "survey",
+  "benchmark only"
+]
+min_keyword_matches = 1
+
+[[topics]]
+name = "llm_agents"
+enabled = false
+categories = ["cs.AI", "cs.CL", "cs.LG"]
+include_keywords = [
+  "language agent",
+  "llm agent",
+  "tool use",
+  "agentic",
+  "multi-agent",
+  "reasoning"
+]
+exclude_keywords = []
+min_keyword_matches = 1

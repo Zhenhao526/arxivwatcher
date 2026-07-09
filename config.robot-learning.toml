@@ -1,0 +1,42 @@
+[run]
+since_hours = 24
+top_n = 10
+max_results_per_category = 250
+exclude_previously_reported = true
+data_dir = "data_robot_learning"
+report_dir = "reports_robot_learning"
+timezone = "Asia/Shanghai"
+
+[openalex]
+mailto = ""
+cache_ttl_days = 30
+request_delay_seconds = 0.12
+
+[semantic_scholar]
+enabled = true
+api_key_env = "S2_API_KEY"
+request_delay_seconds = 1.0
+
+[summary]
+model = "gpt-4.1-mini"
+max_pdf_chars = 70000
+
+[[topics]]
+name = "robot_learning"
+enabled = true
+categories = ["cs.RO", "cs.LG", "cs.AI"]
+include_keywords = [
+  "robot learning",
+  "diffusion policy",
+  "imitation learning",
+  "embodied ai",
+  "world model",
+  "reinforcement learning",
+  "manipulation",
+  "mobile manipulation",
+  "sim-to-real",
+  "dexterous"
+]
+exclude_keywords = ["survey", "benchmark only"]
+min_keyword_matches = 1
+

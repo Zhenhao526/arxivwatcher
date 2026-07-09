@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.local.arxiv-watcher</string>
+
+  <key>WorkingDirectory</key>
+  <string>/ABSOLUTE/PATH/TO/arxivwatcher</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/python3</string>
+    <string>/ABSOLUTE/PATH/TO/arxivwatcher/arxiv_watcher.py</string>
+    <string>run</string>
+    <string>--config</string>
+    <string>/ABSOLUTE/PATH/TO/arxivwatcher/config.dft.toml</string>
+    <string>--since-hours</string>
+    <string>24</string>
+    <string>--top-n</string>
+    <string>10</string>
+  </array>
+
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>10</integer>
+    <key>Minute</key>
+    <integer>0</integer>
+  </dict>
+
+  <key>StandardOutPath</key>
+  <string>/ABSOLUTE/PATH/TO/arxivwatcher/logs/arxiv-watcher.out.log</string>
+
+  <key>StandardErrorPath</key>
+  <string>/ABSOLUTE/PATH/TO/arxivwatcher/logs/arxiv-watcher.err.log</string>
+</dict>
+</plist>

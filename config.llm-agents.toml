@@ -1,0 +1,42 @@
+[run]
+since_hours = 24
+top_n = 10
+max_results_per_category = 250
+exclude_previously_reported = true
+data_dir = "data_llm_agents"
+report_dir = "reports_llm_agents"
+timezone = "Asia/Shanghai"
+
+[openalex]
+mailto = ""
+cache_ttl_days = 30
+request_delay_seconds = 0.12
+
+[semantic_scholar]
+enabled = true
+api_key_env = "S2_API_KEY"
+request_delay_seconds = 1.0
+
+[summary]
+model = "gpt-4.1-mini"
+max_pdf_chars = 70000
+
+[[topics]]
+name = "llm_agents"
+enabled = true
+categories = ["cs.AI", "cs.CL", "cs.LG"]
+include_keywords = [
+  "language agent",
+  "llm agent",
+  "tool use",
+  "agentic",
+  "multi-agent",
+  "reasoning",
+  "planning",
+  "web agent",
+  "code agent",
+  "reinforcement learning"
+]
+exclude_keywords = []
+min_keyword_matches = 1
+

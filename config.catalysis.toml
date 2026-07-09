@@ -1,0 +1,46 @@
+[run]
+since_hours = 24
+top_n = 10
+max_results_per_category = 250
+exclude_previously_reported = true
+data_dir = "data_catalysis"
+report_dir = "reports_catalysis"
+timezone = "Asia/Shanghai"
+
+[openalex]
+mailto = ""
+cache_ttl_days = 30
+request_delay_seconds = 0.12
+
+[semantic_scholar]
+enabled = true
+api_key_env = "S2_API_KEY"
+request_delay_seconds = 1.0
+
+[summary]
+model = "gpt-4.1-mini"
+max_pdf_chars = 70000
+
+[[topics]]
+name = "catalysis"
+enabled = true
+categories = [
+  "physics.chem-ph",
+  "physics.comp-ph",
+  "cond-mat.mtrl-sci"
+]
+include_keywords = [
+  "catalysis",
+  "electrocatalysis",
+  "photocatalysis",
+  "heterogeneous catalysis",
+  "adsorption energy",
+  "reaction pathway",
+  "activation barrier",
+  "density functional theory",
+  "surface reaction",
+  "microkinetic"
+]
+exclude_keywords = []
+min_keyword_matches = 1
+

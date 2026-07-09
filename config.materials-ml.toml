@@ -1,0 +1,47 @@
+[run]
+since_hours = 24
+top_n = 10
+max_results_per_category = 250
+exclude_previously_reported = true
+data_dir = "data_materials_ml"
+report_dir = "reports_materials_ml"
+timezone = "Asia/Shanghai"
+
+[openalex]
+mailto = ""
+cache_ttl_days = 30
+request_delay_seconds = 0.12
+
+[semantic_scholar]
+enabled = true
+api_key_env = "S2_API_KEY"
+request_delay_seconds = 1.0
+
+[summary]
+model = "gpt-4.1-mini"
+max_pdf_chars = 70000
+
+[[topics]]
+name = "materials_ml"
+enabled = true
+categories = [
+  "cond-mat.mtrl-sci",
+  "physics.comp-ph",
+  "cs.LG",
+  "cs.AI"
+]
+include_keywords = [
+  "materials informatics",
+  "machine learning interatomic potential",
+  "mlip",
+  "graph neural network",
+  "foundation model",
+  "atomistic",
+  "density functional theory",
+  "crystal structure",
+  "property prediction",
+  "materials discovery"
+]
+exclude_keywords = []
+min_keyword_matches = 1
+

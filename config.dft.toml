@@ -1,0 +1,68 @@
+[run]
+since_hours = 24
+top_n = 10
+max_results_per_category = 250
+exclude_previously_reported = true
+data_dir = "data_dft"
+report_dir = "reports_dft"
+timezone = "Asia/Shanghai"
+
+[openalex]
+mailto = ""
+cache_ttl_days = 30
+request_delay_seconds = 0.12
+
+[semantic_scholar]
+enabled = true
+api_key_env = "S2_API_KEY"
+request_delay_seconds = 1.0
+
+[summary]
+model = "gpt-4.1-mini"
+max_pdf_chars = 70000
+
+[[topics]]
+name = "dft"
+enabled = true
+categories = [
+  "physics.chem-ph",
+  "physics.comp-ph",
+  "cond-mat.mtrl-sci",
+  "cond-mat.str-el",
+  "cond-mat.soft",
+  "cond-mat.other",
+  "quant-ph"
+]
+include_keywords = [
+  "density functional theory",
+  "density-functional theory",
+  "dft",
+  "kohn-sham",
+  "kohn sham",
+  "exchange-correlation",
+  "exchange correlation",
+  "hybrid functional",
+  "meta-gga",
+  "gga functional",
+  "td-dft",
+  "tddft",
+  "time-dependent density functional",
+  "density functional perturbation",
+  "dfpt",
+  "vdw-df",
+  "van der waals density functional",
+  "orbital-free density functional",
+  "orbital free density functional",
+  "orbital-free dft",
+  "orbital free dft",
+  "ofdft",
+  "kinetic energy functional",
+  "noninteracting kinetic energy",
+  "pauli potential",
+  "thomas-fermi",
+  "von weizsacker"
+]
+exclude_keywords = [
+  "discrete fourier transform"
+]
+min_keyword_matches = 1

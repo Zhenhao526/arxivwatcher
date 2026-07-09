@@ -1,0 +1,55 @@
+[run]
+since_hours = 24
+top_n = 10
+max_results_per_category = 200
+exclude_previously_reported = true
+data_dir = "data"
+report_dir = "reports"
+timezone = "Asia/Shanghai"
+
+[openalex]
+mailto = ""
+cache_ttl_days = 30
+request_delay_seconds = 0.12
+
+[semantic_scholar]
+enabled = true
+api_key_env = "S2_API_KEY"
+request_delay_seconds = 1.0
+
+[summary]
+model = "gpt-4.1-mini"
+max_pdf_chars = 70000
+
+[[topics]]
+name = "robot_learning"
+enabled = true
+categories = ["cs.RO", "cs.LG", "cs.AI"]
+include_keywords = [
+  "robot learning",
+  "diffusion policy",
+  "imitation learning",
+  "embodied ai",
+  "world model",
+  "reinforcement learning"
+]
+exclude_keywords = [
+  "survey",
+  "benchmark only"
+]
+min_keyword_matches = 1
+
+[[topics]]
+name = "llm_agents"
+enabled = false
+categories = ["cs.AI", "cs.CL", "cs.LG"]
+include_keywords = [
+  "language agent",
+  "llm agent",
+  "tool use",
+  "agentic",
+  "multi-agent",
+  "reasoning"
+]
+exclude_keywords = []
+min_keyword_matches = 1

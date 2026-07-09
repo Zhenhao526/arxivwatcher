@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>arXiv Watcher</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <main class="app-shell">
+      <aside class="sidebar" aria-label="每日推送设置">
+        <div class="brand-row">
+          <div class="brand-mark" aria-hidden="true">
+            <span></span><span></span><span></span>
+          </div>
+          <div>
+            <h1>arXiv Watcher</h1>
+            <p>Daily paper radar</p>
+          </div>
+        </div>
+
+        <section class="panel compact-panel">
+          <div class="panel-title">
+            <span class="icon" aria-hidden="true">⏱</span>
+            <h2>每日推送</h2>
+          </div>
+          <label>
+            领域
+            <select id="dailyConfig"></select>
+          </label>
+          <div class="inline-fields">
+            <label>
+              时间
+              <input id="dailyTime" type="time" value="10:00" />
+            </label>
+            <label>
+              数量
+              <select id="dailyTopN">
+                <option value="10" selected>10</option>
+                <option value="5">5</option>
+                <option value="20">20</option>
+              </select>
+            </label>
+          </div>
+          <label>
+            窗口
+            <select id="dailySince">
+              <option value="24" selected>24h</option>
+              <option value="168">7d</option>
+              <option value="720">30d</option>
+            </select>
+          </label>
+          <button id="scheduleBtn" class="primary-btn" type="button" title="生成 macOS launchd 定时任务模板">
+            <span aria-hidden="true">＋</span>
+            生成 10 点任务模板
+          </button>
+          <div id="scheduleResult" class="status-box muted">尚未生成定时任务模板。</div>
+        </section>
+
+        <section class="panel compact-panel">
+          <div class="panel-title">
+            <span class="icon" aria-hidden="true">◎</span>
+            <h2>领域画像</h2>
+          </div>
+          <div id="topicProfile" class="topic-profile"></div>
+        </section>
+      </aside>
+
+      <section class="workspace">
+        <header class="toolbar">
+          <div>
+            <h2>即时搜索</h2>
+            <p>选择领域、时间窗口和返回数量，按作者引用量总和排序。</p>
+          </div>
+          <button id="refreshReportsBtn" class="ghost-btn" type="button" title="刷新最近报告列表">
+            <span aria-hidden="true">↻</span>
+            刷新报告
+          </button>
+        </header>
+
+        <section class="search-panel">
+          <label class="search-input">
+            搜索栏
+            <input id="queryInput" type="search" placeholder="可选：输入额外关键词，如 kinetic energy functional" />
+          </label>
+          <label>
+            领域
+            <select id="searchConfig"></select>
+          </label>
+          <label>
+            数量
+            <select id="searchTopN">
+              <option value="5">5</option>
+              <option value="10" selected>10</option>
+              <option value="20">20</option>
+            </select>
+          </label>
+          <label>
+            时间
+            <select id="searchSince">
+              <option value="24" selected>24h</option>
+              <option value="168">7d</option>
+              <option value="720">30d</option>
+            </select>
+          </label>
+          <button id="searchBtn" class="primary-btn search-btn" type="button" title="执行搜索并生成可追溯报告">
+            <span aria-hidden="true">⌕</span>
+            搜索
+          </button>
+        </section>
+
+        <section class="custom-panel">
+          <label class="toggle-row">
+            <input id="customEnabled" type="checkbox" />
+            <span>自定义领域</span>
+          </label>
+          <div class="custom-grid">
+            <label>
+              名称
+              <input id="customName" type="text" placeholder="例如 perovskite-dft" />
+            </label>
+            <label>
+              arXiv 分类
+              <input id="customCategories" type="text" placeholder="physics.chem-ph, cond-mat.mtrl-sci" />
+            </label>
+            <label class="custom-wide">
+              关键词
+              <textarea id="customKeywords" rows="3" placeholder="density functional theory, perovskite, defect"></textarea>
+            </label>
+            <label>
+              排除词
+              <input id="customExclude" type="text" placeholder="可选" />
+            </label>
+            <label>
+              最少命中
+              <select id="customMinMatches">
+                <option value="0">0</option>
+                <option value="1" selected>1</option>
+                <option value="2">2</option>
+                <option value="3">3</option>
+              </select>
+            </label>
+          </div>
+        </section>
+
+        <section class="metric-strip" aria-label="搜索状态">
+          <div>
+            <span>候选</span>
+            <strong id="candidateMetric">-</strong>
+          </div>
+          <div>
+            <span>展示</span>
+            <strong id="shownMetric">-</strong>
+          </div>
+          <div>
+            <span>窗口</span>
+            <strong id="windowMetric">-</strong>
+          </div>
+          <div>
+            <span>报告</span>
+            <strong id="reportMetric">-</strong>
+          </div>
+        </section>
+
+        <section id="status" class="status-box">准备就绪。</section>
+
+        <section id="results" class="results-list" aria-live="polite"></section>
+
+        <section class="reports-section">
+          <div class="section-head">
+            <h2>最近报告</h2>
+            <span id="reportsCount">0</span>
+          </div>
+          <div id="reportsList" class="reports-list"></div>
+        </section>
+      </section>
+    </main>
+
+    <script src="/app.js"></script>
+  </body>
+</html>
