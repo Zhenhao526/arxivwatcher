@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="title">
+  <title id="title">arXiv Watcher radar mark</title>
+  <rect width="128" height="128" rx="24" fill="#F7FAF8"/>
+  <circle cx="64" cy="64" r="38" fill="none" stroke="#16766A" stroke-width="6"/>
+  <circle cx="64" cy="64" r="20" fill="none" stroke="#3567A6" stroke-width="5"/>
+  <path d="M64 64 96 42" fill="none" stroke="#16766A" stroke-linecap="round" stroke-width="6"/>
+  <circle cx="96" cy="42" r="8" fill="#D18A2E"/>
+</svg>

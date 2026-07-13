@@ -1,0 +1,30 @@
+{
+  "name": "arxiv-watcher",
+  "version": "0.2.0",
+  "description": "A visual Codex research radar for collecting, reading, and prioritizing recent arXiv papers.",
+  "author": {
+    "name": "Zhenhao526",
+    "url": "https://github.com/Zhenhao526"
+  },
+  "homepage": "https://github.com/Zhenhao526/arxivwatcher",
+  "repository": "https://github.com/Zhenhao526/arxivwatcher",
+  "license": "MIT",
+  "keywords": ["arxiv", "research", "literature", "papers", "agent"],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "arXiv Watcher",
+    "shortDescription": "Read and prioritize new papers with evidence.",
+    "longDescription": "Collect recent arXiv papers from configured fields, let Codex review the strongest candidates in full text, and inspect explainable scores, confidence, concerns, and reading feedback in a local dashboard.",
+    "developerName": "Zhenhao526",
+    "category": "Research",
+    "capabilities": ["Research", "Interactive", "Scheduled"],
+    "brandColor": "#16766A",
+    "composerIcon": "./assets/radar-mark.svg",
+    "logo": "./assets/radar-logo.svg",
+    "defaultPrompt": [
+      "Review the latest papers in my configured DFT field.",
+      "Find and assess recent OFDFT papers from the last 7 days.",
+      "Open the arXiv Watcher dashboard and explain today's ranking."
+    ]
+  }
+}

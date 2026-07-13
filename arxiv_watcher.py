@@ -7,6 +7,7 @@ import datetime as dt
 import html
 from html.parser import HTMLParser
 import json
+import math
 import os
 import re
 import shutil
@@ -26,6 +27,18 @@ from typing import Any
 
 ATOM_NS = {"atom": "http://www.w3.org/2005/Atom", "arxiv": "http://arxiv.org/schemas/atom"}
 APP_USER_AGENT = "arxiv-watcher/0.1 (+https://arxiv.org/help/api/user-manual)"
+REVIEW_SCORE_WEIGHTS = {
+    "relevance": 0.30,
+    "evidence": 0.20,
+    "novelty": 0.15,
+    "impact": 0.15,
+    "reproducibility": 0.10,
+    "author_prior": 0.05,
+    "early_signal": 0.05,
+}
+REVIEW_CONFIDENCE = {"low", "medium", "high"}
+REVIEW_VERDICTS = {"must-read", "read", "monitor", "skip"}
+FEEDBACK_STATES = {"unread", "saved", "read", "hidden"}
 
 
 class VisibleTextParser(HTMLParser):
@@ -88,6 +101,10 @@ class Paper:
     keyword_matches: list[str] = field(default_factory=list)
     author_citation_sum: int = 0
     author_metrics: list[dict[str, Any]] = field(default_factory=list)
+    keyword_relevance_score: float = 0.0
+    author_prior_score: float = 0.0
+    metadata_priority_score: float = 0.0
+    review: dict[str, Any] | None = None
 
 
 def load_config(path: Path) -> dict[str, Any]:
@@ -196,6 +213,69 @@ def ensure_dirs(config: dict[str, Any], base_dir: Path) -> tuple[Path, Path]:
 def resolve_path(base_dir: Path, value: str | os.PathLike[str]) -> Path:
     path = Path(value).expanduser()
     return path if path.is_absolute() else base_dir / path
+
+
+def state_dir(base_dir: Path) -> Path:
+    path = base_dir / ".arxiv-watcher"
+    for child in ("candidates", "packets", "reviews", "drafts"):
+        (path / child).mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def safe_arxiv_filename(arxiv_id: str) -> str:
+    normalized = re.sub(r"[^A-Za-z0-9._-]+", "-", arxiv_id).strip("-.")
+    if not normalized:
+        raise ValueError("Invalid arXiv ID")
+    return normalized
+
+
+def review_path(base_dir: Path, arxiv_id: str) -> Path:
+    return state_dir(base_dir) / "reviews" / f"{safe_arxiv_filename(arxiv_id)}.json"
+
+
+def load_review(base_dir: Path, arxiv_id: str) -> dict[str, Any] | None:
+    path = review_path(base_dir, arxiv_id)
+    if not path.exists():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def feedback_path(base_dir: Path) -> Path:
+    return state_dir(base_dir) / "feedback.json"
+
+
+def load_feedback(base_dir: Path) -> dict[str, str]:
+    path = feedback_path(base_dir)
+    if not path.exists():
+        return {}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    if not isinstance(payload, dict):
+        return {}
+    return {
+        str(arxiv_id): str(value)
+        for arxiv_id, value in payload.items()
+        if str(value) in FEEDBACK_STATES
+    }
+
+
+def save_feedback(base_dir: Path, arxiv_id: str, value: str) -> dict[str, str]:
+    if value not in FEEDBACK_STATES:
+        raise ValueError(f"Unknown feedback state: {value}")
+    payload = load_feedback(base_dir)
+    if value == "unread":
+        payload.pop(arxiv_id, None)
+    else:
+        payload[arxiv_id] = value
+    path = feedback_path(base_dir)
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return payload
 
 
 def connect_db(data_dir: Path) -> sqlite3.Connection:
@@ -420,6 +500,19 @@ def paper_matches_topic(paper: Paper, topic: Topic) -> tuple[bool, list[str]]:
     return len(hits) >= topic.min_keyword_matches, hits
 
 
+def annotate_topic_matches(paper: Paper, topics: list[Topic]) -> bool:
+    paper.topics = []
+    paper.keyword_matches = []
+    for topic in topics:
+        if topic.categories and not set(topic.categories).intersection(paper.categories):
+            continue
+        ok, hits = paper_matches_topic(paper, topic)
+        if ok:
+            paper.topics.append(topic.name)
+            paper.keyword_matches.extend(hit for hit in hits if hit not in paper.keyword_matches)
+    return bool(paper.topics)
+
+
 def fetch_candidates(topics: list[Topic], since_hours: int, max_results: int) -> list[Paper]:
     cutoff = utc_now() - dt.timedelta(hours=since_hours)
     categories = sorted({cat for topic in topics for cat in topic.categories})
@@ -435,14 +528,7 @@ def fetch_candidates(topics: list[Topic], since_hours: int, max_results: int) ->
                 continue
     matched: dict[str, Paper] = {}
     for paper in by_id.values():
-        for topic in topics:
-            if topic.categories and not set(topic.categories).intersection(paper.categories):
-                continue
-            ok, hits = paper_matches_topic(paper, topic)
-            if ok:
-                paper.topics.append(topic.name)
-                paper.keyword_matches.extend(h for h in hits if h not in paper.keyword_matches)
-        if paper.topics:
+        if annotate_topic_matches(paper, topics):
             matched[paper.arxiv_id] = paper
     return list(matched.values())
 
@@ -729,6 +815,188 @@ def enrich_author_citations(conn: sqlite3.Connection, config: dict[str, Any], pa
         paper.author_metrics = metrics
 
 
+def enrich_author_citations_from_cache(
+    conn: sqlite3.Connection,
+    config: dict[str, Any],
+    papers: list[Paper],
+) -> None:
+    openalex = config.get("openalex", {})
+    cache_ttl_days = int(openalex.get("cache_ttl_days", 30))
+    for paper in papers:
+        metrics = [
+            metric
+            for author in paper.authors
+            if (metric := cached_author_metric(conn, author, cache_ttl_days)) is not None
+        ]
+        paper.author_metrics = metrics
+        paper.author_citation_sum = sum(int(metric.get("cited_by_count") or 0) for metric in metrics)
+
+
+def calculate_keyword_relevance(paper: Paper) -> float:
+    if not paper.keyword_matches:
+        return 48.0
+    title = paper.title.lower()
+    title_hits = sum(1 for keyword in paper.keyword_matches if keyword.lower() in title)
+    abstract_hits = max(0, len(paper.keyword_matches) - title_hits)
+    return min(100.0, 54.0 + title_hits * 16.0 + abstract_hits * 6.0)
+
+
+def calculate_author_prior(paper: Paper) -> float:
+    citations = sorted(
+        (
+            count
+            for metric in paper.author_metrics
+            if (count := max(0, int(metric.get("cited_by_count") or 0))) > 0
+        ),
+        reverse=True,
+    )[:2]
+    if not citations:
+        return 50.0
+    transformed = sum(math.log1p(value) for value in citations) / len(citations)
+    return round(min(95.0, 100.0 * transformed / math.log1p(50000)), 1)
+
+
+def score_metadata_candidate(paper: Paper, since_hours: int) -> None:
+    paper.keyword_relevance_score = round(calculate_keyword_relevance(paper), 1)
+    paper.author_prior_score = calculate_author_prior(paper)
+    age_hours = max(0.0, (utc_now() - paper.published).total_seconds() / 3600.0)
+    recency = max(0.0, 100.0 * (1.0 - age_hours / max(1, since_hours)))
+    paper.metadata_priority_score = round(
+        0.80 * paper.keyword_relevance_score + 0.15 * recency + 0.05 * paper.author_prior_score,
+        1,
+    )
+
+
+def attach_review(paper: Paper, base_dir: Path) -> None:
+    paper.review = load_review(base_dir, paper.arxiv_id)
+
+
+def paper_as_dict(paper: Paper, *, include_author_metrics: bool = True) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "arxiv_id": paper.arxiv_id,
+        "versioned_id": paper.versioned_id,
+        "title": paper.title,
+        "abstract": paper.abstract,
+        "authors": paper.authors,
+        "categories": paper.categories,
+        "primary_category": paper.primary_category,
+        "published": paper.published.isoformat(),
+        "updated": paper.updated.isoformat(),
+        "abs_url": paper.abs_url,
+        "pdf_url": paper.pdf_url,
+        "topics": paper.topics,
+        "keyword_matches": paper.keyword_matches,
+        "author_citation_sum": paper.author_citation_sum,
+        "keyword_relevance_score": paper.keyword_relevance_score,
+        "author_prior_score": paper.author_prior_score,
+        "metadata_priority_score": paper.metadata_priority_score,
+        "review": paper.review,
+    }
+    if include_author_metrics:
+        payload["author_metrics"] = paper.author_metrics
+    return payload
+
+
+def ranked_candidate_pool(
+    conn: sqlite3.Connection,
+    config: dict[str, Any],
+    papers: list[Paper],
+    since_hours: int,
+    limit: int,
+    base_dir: Path,
+    *,
+    cached_author_metrics_only: bool = False,
+) -> list[Paper]:
+    for paper in papers:
+        paper.keyword_relevance_score = calculate_keyword_relevance(paper)
+    papers.sort(key=lambda paper: (paper.keyword_relevance_score, paper.published), reverse=True)
+    pool = papers[: max(1, limit)]
+    if cached_author_metrics_only:
+        enrich_author_citations_from_cache(conn, config, pool)
+    else:
+        enrich_author_citations(conn, config, pool)
+    for paper in pool:
+        score_metadata_candidate(paper, since_hours)
+        attach_review(paper, base_dir)
+    pool.sort(
+        key=lambda paper: (
+            float((paper.review or {}).get("scores", {}).get("overall", -1)),
+            paper.metadata_priority_score,
+            paper.published,
+        ),
+        reverse=True,
+    )
+    return pool
+
+
+def validate_review(payload: dict[str, Any], expected_arxiv_id: str | None = None) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        raise ValueError("Review must be a JSON object")
+    arxiv_id = str(payload.get("arxiv_id") or "").strip()
+    if not arxiv_id:
+        raise ValueError("Review requires arxiv_id")
+    if expected_arxiv_id and arxiv_id != expected_arxiv_id:
+        raise ValueError(f"Review arxiv_id {arxiv_id} does not match {expected_arxiv_id}")
+    confidence = str(payload.get("confidence") or "").strip()
+    if confidence not in REVIEW_CONFIDENCE:
+        raise ValueError(f"confidence must be one of {sorted(REVIEW_CONFIDENCE)}")
+    verdict = str(payload.get("verdict") or "").strip()
+    if verdict not in REVIEW_VERDICTS:
+        raise ValueError(f"verdict must be one of {sorted(REVIEW_VERDICTS)}")
+    review_mode = str(payload.get("review_mode") or "").strip()
+    if review_mode not in {"full_text", "abstract_only"}:
+        raise ValueError("review_mode must be full_text or abstract_only")
+
+    raw_scores = payload.get("scores")
+    if not isinstance(raw_scores, dict):
+        raise ValueError("Review requires a scores object")
+    scores: dict[str, float] = {}
+    for key in REVIEW_SCORE_WEIGHTS:
+        value = raw_scores.get(key)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"scores.{key} must be numeric")
+        number = float(value)
+        if number < 0 or number > 100:
+            raise ValueError(f"scores.{key} must be between 0 and 100")
+        scores[key] = round(number, 1)
+    scores["overall"] = round(
+        sum(scores[key] * weight for key, weight in REVIEW_SCORE_WEIGHTS.items()),
+        1,
+    )
+
+    required_text = ("paper_type", "contribution", "evidence_summary", "novelty_comparison", "summary")
+    normalized: dict[str, Any] = {
+        "schema_version": 1,
+        "arxiv_id": arxiv_id,
+        "reviewed_at": str(payload.get("reviewed_at") or utc_now().isoformat()),
+        "review_mode": review_mode,
+        "confidence": confidence,
+        "verdict": verdict,
+        "scores": scores,
+    }
+    for key in required_text:
+        value = normalize_space(str(payload.get(key) or ""))
+        if not value:
+            raise ValueError(f"Review requires {key}")
+        normalized[key] = value
+    for key in ("recommendation_reasons", "concerns"):
+        value = payload.get(key)
+        if not isinstance(value, list) or not value:
+            raise ValueError(f"Review requires a non-empty {key} array")
+        items = [normalize_space(str(item)) for item in value if normalize_space(str(item))]
+        if not items:
+            raise ValueError(f"Review requires a non-empty {key} array")
+        normalized[key] = items[:5]
+    return normalized
+
+
+def save_review(base_dir: Path, payload: dict[str, Any], expected_arxiv_id: str | None = None) -> Path:
+    normalized = validate_review(payload, expected_arxiv_id)
+    path = review_path(base_dir, normalized["arxiv_id"])
+    path.write_text(json.dumps(normalized, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
 def report_filename(report_dir: Path) -> Path:
     stamp = dt.datetime.now().strftime("%Y-%m-%d_%H%M")
     return report_dir / f"{stamp}_all-top10.md"
@@ -743,15 +1011,15 @@ def render_report(
     config_display: str,
 ) -> str:
     lines = [
-        "# arXiv Watcher Top 10",
+        "# arXiv Watcher Candidate Report",
         "",
         f"- Generated: {dt.datetime.now().isoformat(timespec='seconds')}",
         f"- Window: last {since_hours} hours by arXiv submitted date",
         f"- Candidate papers after topic filtering: {candidates_count}",
         f"- Exclude previously reported: {exclude_previously_reported}",
-        f"- Ranking: sum of author citation counts for all listed authors",
+        "- Candidate ranking: 80% keyword relevance proxy + 15% recency + 5% capped author prior",
         "",
-        "> Semantic Scholar paper-level author IDs are preferred. OpenAlex is used as a conservative fallback; treat the citation sum as a prioritization signal, not a bibliometric fact.",
+        "> Candidate scores are triage signals only. Agent-reviewed papers include a separate content-based score and confidence level.",
         "",
     ]
     if not papers:
@@ -775,7 +1043,10 @@ def render_report(
                 f"- Matched topics: {topics}",
                 f"- Keyword hits: {hits}",
                 f"- Authors: {authors}",
-                f"- Author citation sum: **{paper.author_citation_sum:,}**",
+                f"- Metadata candidate score: **{paper.metadata_priority_score:.1f}**",
+                f"- Keyword relevance proxy: {paper.keyword_relevance_score:.1f}",
+                f"- Capped author prior (5% weight): {paper.author_prior_score:.1f}",
+                f"- Raw author citation sum (diagnostic only): {paper.author_citation_sum:,}",
                 "- Author citation matches:",
             ]
         )
@@ -791,13 +1062,23 @@ def render_report(
                 f"  - {metric.get('original_name')}: {display}{suffix}; citations={cited_by:,}; works={works:,}; provider={provider}; {cached}"
             )
         abstract_preview = paper.abstract[:700] + ("..." if len(paper.abstract) > 700 else "")
+        if paper.review:
+            scores = paper.review.get("scores", {})
+            lines.extend(
+                [
+                    f"- Agent reading priority: **{float(scores.get('overall', 0)):.1f}**",
+                    f"- Verdict / confidence: `{paper.review.get('verdict', 'monitor')}` / `{paper.review.get('confidence', 'low')}`",
+                    f"- Contribution: {paper.review.get('contribution', '')}",
+                    f"- Main concerns: {'; '.join(paper.review.get('concerns', []))}",
+                ]
+            )
         lines.extend(
             [
                 "- Abstract preview:",
                 "",
                 textwrap.indent(abstract_preview, "  > "),
                 "",
-                f"To summarize later: `python3 arxiv_watcher.py summarize {paper.arxiv_id} --config {config_display}`",
+                f"To prepare a full-text review packet: `python3 arxiv_watcher.py packet {paper.arxiv_id} --config {config_display}`",
                 "",
             ]
         )
@@ -828,9 +1109,8 @@ def run_command(args: argparse.Namespace) -> None:
     if exclude_previously_reported:
         papers = [paper for paper in papers if not is_reported(conn, paper.arxiv_id)]
 
-    enrich_author_citations(conn, config, papers)
-    papers.sort(key=lambda paper: (paper.author_citation_sum, paper.published), reverse=True)
-    top = papers[:top_n]
+    pool_limit = min(60, max(top_n * 3, 20))
+    top = ranked_candidate_pool(conn, config, papers, since_hours, pool_limit, base_dir)[:top_n]
     path = report_filename(report_dir)
     content = render_report(top, candidates_count, path, since_hours, exclude_previously_reported, config_path.name)
     path.write_text(content, encoding="utf-8")
@@ -839,6 +1119,225 @@ def run_command(args: argparse.Namespace) -> None:
     conn.commit()
     print(f"Wrote report: {path}")
     print(f"Candidates: {candidates_count}; reported: {len(top)}")
+
+
+def collect_command(args: argparse.Namespace) -> None:
+    config_path = Path(args.config).expanduser().resolve()
+    base_dir = config_path.parent
+    config = load_config(config_path)
+    data_dir, _ = ensure_dirs(config, base_dir)
+    conn = connect_db(data_dir)
+    run_cfg = config.get("run", {})
+    since_hours = int(args.since_hours or run_cfg.get("since_hours", 24))
+    top_n = max(1, min(int(args.top_n or 20), 60))
+    max_results = int(args.max_results_per_category or run_cfg.get("max_results_per_category", 200))
+    topics = parse_topics(config)
+    papers = fetch_candidates(topics, since_hours, max_results)
+    for paper in papers:
+        upsert_paper(conn, paper)
+    conn.commit()
+    candidates_count = len(papers)
+    pool = ranked_candidate_pool(conn, config, papers, since_hours, top_n, base_dir)
+    feedback = load_feedback(base_dir)
+    pool = [paper for paper in pool if feedback.get(paper.arxiv_id) != "hidden"]
+
+    stamp = dt.datetime.now().strftime("%Y-%m-%d_%H%M%S")
+    default_path = state_dir(base_dir) / "candidates" / f"{stamp}_{config_path.stem}.json"
+    output_path = Path(args.output).expanduser().resolve() if args.output else default_path
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "schema_version": 1,
+        "generated_at": utc_now().isoformat(),
+        "config": config_path.name,
+        "since_hours": since_hours,
+        "candidates_count": candidates_count,
+        "pool_count": len(pool),
+        "papers": [paper_as_dict(paper) for paper in pool],
+    }
+    output_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(f"Wrote candidate set: {output_path}")
+    print(f"Candidates: {candidates_count}; review pool: {len(pool)}")
+
+
+def render_review_packet(paper: Paper, full_text: str, extractor: str, max_chars: int) -> str:
+    if len(full_text) > max_chars:
+        full_text = full_text[:max_chars] + "\n\n[TRUNCATED AT CONFIGURED CHARACTER LIMIT]"
+    return "\n".join(
+        [
+            f"# Review packet: {paper.title}",
+            "",
+            f"- arXiv ID: `{paper.arxiv_id}`",
+            f"- URL: {paper.abs_url}",
+            f"- PDF: {paper.pdf_url}",
+            f"- Authors: {', '.join(paper.authors)}",
+            f"- Categories: {', '.join(paper.categories)}",
+            f"- Published: {paper.published.isoformat()}",
+            f"- Text source: `{extractor}`",
+            f"- Metadata candidate score: {paper.metadata_priority_score:.1f}",
+            f"- Author prior score: {paper.author_prior_score:.1f}",
+            "",
+            "## Abstract",
+            "",
+            paper.abstract,
+            "",
+            "## Full text",
+            "",
+            full_text if full_text.strip() else "[Full text extraction failed. Review as abstract_only and lower confidence.]",
+            "",
+        ]
+    )
+
+
+def has_usable_packet_text(content: str) -> bool:
+    marker = "## Full text\n\n"
+    if marker not in content:
+        return False
+    full_text = content.split(marker, 1)[1].strip()
+    return len(full_text) > 2000 and not full_text.startswith("[Full text extraction failed.")
+
+
+def packet_command(args: argparse.Namespace) -> None:
+    config_path = Path(args.config).expanduser().resolve()
+    base_dir = config_path.parent
+    config = load_config(config_path)
+    data_dir, _ = ensure_dirs(config, base_dir)
+    conn = connect_db(data_dir)
+    paper = load_paper_from_db(conn, args.arxiv_id)
+    annotate_topic_matches(paper, parse_topics(config))
+    enrich_author_citations(conn, config, [paper])
+    since_hours = int(args.since_hours or config.get("run", {}).get("since_hours", 24))
+    score_metadata_candidate(paper, since_hours)
+    pdf_path = download_pdf(paper, data_dir / "pdfs")
+    full_text, extractor = extract_pdf_text(pdf_path)
+    if not full_text.strip():
+        try:
+            full_text, extractor = fetch_arxiv_html_text(paper)
+        except (urllib.error.URLError, TimeoutError):
+            full_text, extractor = "", "none"
+    max_chars = int(args.max_chars or config.get("summary", {}).get("max_pdf_chars", 70000))
+    default_path = state_dir(base_dir) / "packets" / f"{safe_arxiv_filename(paper.arxiv_id)}.md"
+    output_path = Path(args.output).expanduser().resolve() if args.output else default_path
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    if not full_text.strip() and output_path.exists():
+        existing = output_path.read_text(encoding="utf-8")
+        if has_usable_packet_text(existing):
+            print(f"Kept existing review packet: {output_path}")
+            print("New extraction failed; the previous full text remains available.")
+            return
+    output_path.write_text(render_review_packet(paper, full_text, extractor, max_chars), encoding="utf-8")
+    print(f"Wrote review packet: {output_path}")
+    print(f"Text source: {extractor}; characters: {len(full_text):,}")
+
+
+def record_review_command(args: argparse.Namespace) -> None:
+    config_path = Path(args.config).expanduser().resolve()
+    base_dir = config_path.parent
+    input_path = Path(args.input).expanduser().resolve()
+    payload = json.loads(input_path.read_text(encoding="utf-8"))
+    path = save_review(base_dir, payload, args.arxiv_id)
+    review = json.loads(path.read_text(encoding="utf-8"))
+    print(f"Saved review: {path}")
+    print(f"Overall: {review['scores']['overall']:.1f}; verdict: {review['verdict']}; confidence: {review['confidence']}")
+
+
+def render_agent_report(
+    papers: list[dict[str, Any]],
+    config_name: str,
+    since_hours: int,
+    candidates_count: int,
+    reviewed_count: int,
+) -> str:
+    lines = [
+        "# arXiv Watcher Agent Review",
+        "",
+        f"- Generated: {dt.datetime.now().isoformat(timespec='seconds')}",
+        f"- Field config: `{config_name}`",
+        f"- Window: last {since_hours} hours",
+        f"- Candidates after topic filtering: {candidates_count}",
+        f"- Full/abstract reviews available: {reviewed_count}",
+        "- Ranking: content-based reading priority; author history contributes only 5%",
+        "",
+        "> Scores predict reading priority, not objective scientific importance. Confidence and concerns should be read with the score.",
+        "",
+    ]
+    for index, paper in enumerate(papers, start=1):
+        review = paper["review"]
+        scores = review["scores"]
+        lines.extend(
+            [
+                f"## {index}. {paper['title']}",
+                "",
+                f"- arXiv ID: `{paper['arxiv_id']}`",
+                f"- Link: {paper['abs_url']}",
+                f"- PDF: {paper['pdf_url']}",
+                f"- Published: {str(paper['published'])[:10]}",
+                f"- Authors: {', '.join(paper.get('authors', []))}",
+                f"- Topics: {', '.join(paper.get('topics', []))}",
+                f"- Reading priority: **{float(scores['overall']):.1f}**",
+                f"- Verdict / confidence: `{review['verdict']}` / `{review['confidence']}`",
+                f"- Review basis: `{review['review_mode']}`",
+                f"- Scores: relevance {scores['relevance']}, evidence {scores['evidence']}, novelty {scores['novelty']}, impact {scores['impact']}, reproducibility {scores['reproducibility']}",
+                f"- Contribution: {review['contribution']}",
+                f"- Why read: {'; '.join(review['recommendation_reasons'])}",
+                f"- Concerns: {'; '.join(review['concerns'])}",
+                "",
+            ]
+        )
+    if not papers:
+        lines.extend(["No validated Agent reviews were found for this candidate set.", ""])
+    return "\n".join(lines)
+
+
+def finalize_command(args: argparse.Namespace) -> None:
+    candidate_path = Path(args.candidates).expanduser().resolve()
+    candidate_set = json.loads(candidate_path.read_text(encoding="utf-8"))
+    if not isinstance(candidate_set, dict) or not isinstance(candidate_set.get("papers"), list):
+        raise ValueError("Candidate file has an invalid schema")
+    config_path = (candidate_path.parents[2] / str(candidate_set.get("config", ""))).resolve()
+    if not config_path.exists():
+        config_path = Path(args.config).expanduser().resolve() if args.config else config_path
+    base_dir = config_path.parent
+    config = load_config(config_path)
+    _, report_dir = ensure_dirs(config, base_dir)
+    feedback = load_feedback(base_dir)
+    reviewed: list[dict[str, Any]] = []
+    for raw in candidate_set["papers"]:
+        if not isinstance(raw, dict):
+            continue
+        arxiv_id = str(raw.get("arxiv_id") or "")
+        if feedback.get(arxiv_id) == "hidden":
+            continue
+        review = load_review(base_dir, arxiv_id)
+        if review:
+            item = dict(raw)
+            item["review"] = review
+            reviewed.append(item)
+    reviewed.sort(
+        key=lambda paper: (
+            float(paper["review"]["scores"]["overall"]),
+            float(paper.get("metadata_priority_score") or 0),
+        ),
+        reverse=True,
+    )
+    top_n = max(1, min(int(args.top_n or 10), 20))
+    top = reviewed[:top_n]
+    stamp = dt.datetime.now().strftime("%Y-%m-%d_%H%M%S")
+    output_path = (
+        Path(args.output).expanduser().resolve()
+        if args.output
+        else report_dir / f"{stamp}_agent-review-top{top_n}.md"
+    )
+    content = render_agent_report(
+        top,
+        config_path.name,
+        int(candidate_set.get("since_hours") or 24),
+        int(candidate_set.get("candidates_count") or len(candidate_set["papers"])),
+        len(reviewed),
+    )
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(content, encoding="utf-8")
+    print(f"Wrote Agent report: {output_path}")
+    print(f"Reviewed: {len(reviewed)}; reported: {len(top)}")
 
 
 def load_paper_from_db(conn: sqlite3.Connection, arxiv_id: str) -> Paper:
@@ -1042,7 +1541,7 @@ def summarize_command(args: argparse.Namespace) -> None:
 
 
 def make_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Watch arXiv topics and rank recent papers by author citation sum.")
+    parser = argparse.ArgumentParser(description="Collect recent arXiv papers for content-based Agent review.")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     run = subparsers.add_parser("run", help="Fetch recent papers and write a top-N basic-info report.")
@@ -1052,6 +1551,35 @@ def make_parser() -> argparse.ArgumentParser:
     run.add_argument("--max-results-per-category", type=int)
     run.add_argument("--include-seen", action="store_true", help="Allow papers already reported in previous runs.")
     run.set_defaults(func=run_command)
+
+    collect = subparsers.add_parser("collect", help="Write a machine-readable candidate set for Codex review.")
+    collect.add_argument("--config", default="config.toml")
+    collect.add_argument("--since-hours", type=int)
+    collect.add_argument("--top-n", type=int, default=20, help="Maximum candidate pool size for Agent triage.")
+    collect.add_argument("--max-results-per-category", type=int)
+    collect.add_argument("--output")
+    collect.set_defaults(func=collect_command)
+
+    packet = subparsers.add_parser("packet", help="Download and extract one paper into a full-text review packet.")
+    packet.add_argument("arxiv_id")
+    packet.add_argument("--config", default="config.toml")
+    packet.add_argument("--since-hours", type=int, help="Use the same window as the candidate collection.")
+    packet.add_argument("--max-chars", type=int)
+    packet.add_argument("--output")
+    packet.set_defaults(func=packet_command)
+
+    record_review = subparsers.add_parser("record-review", help="Validate and store one structured Agent review.")
+    record_review.add_argument("arxiv_id")
+    record_review.add_argument("--config", default="config.toml")
+    record_review.add_argument("--input", required=True)
+    record_review.set_defaults(func=record_review_command)
+
+    finalize = subparsers.add_parser("finalize", help="Rank validated Agent reviews and write the final report.")
+    finalize.add_argument("--candidates", required=True)
+    finalize.add_argument("--config")
+    finalize.add_argument("--top-n", type=int, default=10)
+    finalize.add_argument("--output")
+    finalize.set_defaults(func=finalize_command)
 
     summarize = subparsers.add_parser("summarize", help="Download/read one paper and generate a summary or summary prompt.")
     summarize.add_argument("arxiv_id")

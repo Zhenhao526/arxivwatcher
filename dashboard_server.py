@@ -17,6 +17,7 @@ import arxiv_watcher as watcher
 
 BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = BASE_DIR / "web"
+ASSET_DIR = BASE_DIR / "assets"
 
 
 def config_files() -> list[Path]:
@@ -25,8 +26,9 @@ def config_files() -> list[Path]:
 
 
 def safe_config_path(name: str) -> Path:
-    path = (BASE_DIR / name).resolve()
-    if path.parent != BASE_DIR or path.name not in {cfg.name for cfg in config_files()}:
+    root = BASE_DIR.resolve()
+    path = (root / name).resolve()
+    if path.parent != root or path.name not in {cfg.name for cfg in config_files()}:
         raise ValueError(f"Unknown config: {name}")
     return path
 
@@ -121,22 +123,10 @@ def display_config(config_path: Path) -> dict[str, Any]:
     }
 
 
-def paper_to_json(paper: watcher.Paper) -> dict[str, Any]:
-    return {
-        "arxiv_id": paper.arxiv_id,
-        "title": paper.title,
-        "abstract": paper.abstract,
-        "authors": paper.authors,
-        "categories": paper.categories,
-        "primary_category": paper.primary_category,
-        "published": paper.published.isoformat(),
-        "abs_url": paper.abs_url,
-        "pdf_url": paper.pdf_url,
-        "topics": paper.topics,
-        "keyword_matches": paper.keyword_matches,
-        "author_citation_sum": paper.author_citation_sum,
-        "author_metrics": paper.author_metrics,
-    }
+def paper_to_json(paper: watcher.Paper, feedback: dict[str, str]) -> dict[str, Any]:
+    payload = watcher.paper_as_dict(paper)
+    payload["feedback"] = feedback.get(paper.arxiv_id, "unread")
+    return payload
 
 
 def split_keywords(value: str) -> list[str]:
@@ -147,7 +137,9 @@ def extra_keyword_matches(paper: watcher.Paper, extra_keywords: list[str]) -> bo
     if not extra_keywords:
         return True
     haystack = f"{paper.title}\n{paper.abstract}".lower()
-    return any(keyword.lower() in haystack for keyword in extra_keywords)
+    hits = [keyword for keyword in extra_keywords if keyword.lower() in haystack]
+    paper.keyword_matches.extend(hit for hit in hits if hit not in paper.keyword_matches)
+    return bool(hits)
 
 
 def run_visual_search(payload: dict[str, Any]) -> dict[str, Any]:
@@ -178,9 +170,35 @@ def run_visual_search(payload: dict[str, Any]) -> dict[str, Any]:
     conn.commit()
 
     candidates_count = len(papers)
-    watcher.enrich_author_citations(conn, config, papers)
-    papers.sort(key=lambda paper: (paper.author_citation_sum, paper.published), reverse=True)
-    top = papers[:top_n]
+    pool_limit = min(60, max(top_n * 3, 20))
+    pool = watcher.ranked_candidate_pool(
+        conn,
+        config,
+        papers,
+        since_hours,
+        pool_limit,
+        BASE_DIR,
+        cached_author_metrics_only=True,
+    )
+    feedback = watcher.load_feedback(BASE_DIR)
+    pool = [paper for paper in pool if feedback.get(paper.arxiv_id) != "hidden"]
+    sort_by = str(payload.get("sort_by") or "agent_score")
+    if sort_by == "newest":
+        pool.sort(key=lambda paper: paper.published, reverse=True)
+    elif sort_by == "author_prior":
+        pool.sort(key=lambda paper: (paper.author_prior_score, paper.published), reverse=True)
+    elif sort_by == "metadata":
+        pool.sort(key=lambda paper: (paper.metadata_priority_score, paper.published), reverse=True)
+    else:
+        pool.sort(
+            key=lambda paper: (
+                paper.review is not None,
+                float((paper.review or {}).get("scores", {}).get("overall", 0)),
+                paper.metadata_priority_score,
+            ),
+            reverse=True,
+        )
+    top = pool[:top_n]
 
     stamp = dt.datetime.now().strftime("%Y-%m-%d_%H%M%S")
     report_path = report_dir / f"{stamp}_visual-search-top{top_n}.md"
@@ -202,10 +220,12 @@ def run_visual_search(payload: dict[str, Any]) -> dict[str, Any]:
         "since_hours": since_hours,
         "top_n": top_n,
         "query": extra_keywords,
+        "sort_by": sort_by,
         "candidates_count": candidates_count,
         "reported_count": len(top),
+        "reviewed_count": sum(1 for paper in top if paper.review),
         "report_path": str(report_path),
-        "papers": [paper_to_json(paper) for paper in top],
+        "papers": [paper_to_json(paper, feedback) for paper in top],
     }
 
 
@@ -508,12 +528,27 @@ def generate_launchd_plist(payload: dict[str, Any]) -> dict[str, Any]:
         "install_path": str(install_path),
         "time": f"{hour:02d}:{minute:02d}",
         "command": f"cp {quote_shell(str(plist_path))} {quote_shell(str(install_path))} && launchctl load {quote_shell(str(install_path))}",
-        "note": "Generated only. Installing writes outside the workspace and should be approved explicitly.",
+        "note": "The launchd template performs metadata collection only. Use the Codex scheduled prompt for full-text Agent review.",
+        "codex_prompt": (
+            f"Use $arxiv-paper-radar every day at {hour:02d}:{minute:02d} Asia/Shanghai. "
+            f"Review papers from {config_path.name} published in the last {since_hours} hours. "
+            f"Build a candidate pool, read the strongest papers, save validated reviews, and return the top {top_n} "
+            "with basic information, reasons, concerns, and confidence. Keep detailed summaries available on demand."
+        ),
     }
 
 
 def quote_shell(value: str) -> str:
     return "'" + value.replace("'", "'\\''") + "'"
+
+
+def update_feedback(payload: dict[str, Any]) -> dict[str, Any]:
+    arxiv_id = str(payload.get("arxiv_id") or "").strip()
+    value = str(payload.get("feedback") or "").strip()
+    if not arxiv_id:
+        raise ValueError("arxiv_id is required")
+    feedback = watcher.save_feedback(BASE_DIR, arxiv_id, value)
+    return {"arxiv_id": arxiv_id, "feedback": feedback.get(arxiv_id, "unread")}
 
 
 class DashboardHandler(BaseHTTPRequestHandler):
@@ -523,9 +558,17 @@ class DashboardHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         if parsed.path == "/":
             path = WEB_DIR / "index.html"
+            root = WEB_DIR
+        elif parsed.path.startswith("/assets/"):
+            path = ASSET_DIR / parsed.path.removeprefix("/assets/")
+            root = ASSET_DIR
         else:
             path = WEB_DIR / parsed.path.lstrip("/")
+            root = WEB_DIR
         resolved = path.resolve()
+        if root not in resolved.parents and resolved != root:
+            self.send_error(403)
+            return
         if not resolved.exists() or not resolved.is_file():
             self.send_error(404)
             return
@@ -556,6 +599,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if path == "/":
                 self.write_file(WEB_DIR / "index.html")
                 return
+            if path.startswith("/assets/"):
+                self.write_file(ASSET_DIR / path.removeprefix("/assets/"), root=ASSET_DIR)
+                return
             static_path = WEB_DIR / path.lstrip("/")
             self.write_file(static_path)
         except Exception as exc:
@@ -570,6 +616,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 return
             if parsed.path == "/api/schedule":
                 self.write_json(generate_launchd_plist(payload))
+                return
+            if parsed.path == "/api/feedback":
+                self.write_json(update_feedback(payload))
                 return
             self.send_error(404)
         except Exception as exc:
@@ -612,9 +661,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def write_file(self, path: Path) -> None:
+    def write_file(self, path: Path, *, root: Path = WEB_DIR) -> None:
         resolved = path.resolve()
-        if WEB_DIR not in resolved.parents and resolved != WEB_DIR / "index.html":
+        if root not in resolved.parents and resolved != root:
             self.send_error(403)
             return
         if not resolved.exists() or not resolved.is_file():

@@ -1,5 +1,6 @@
 .DS_Store
 .pycache/
+.uv-cache/
 __pycache__/
 *.py[cod]
 
@@ -11,6 +12,7 @@ logs/
 data*/
 reports*/
 examples/generated/
+.arxiv-watcher/
 
 *.sqlite3
 *.sqlite3-shm

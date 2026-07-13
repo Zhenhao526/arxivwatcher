@@ -1,0 +1,6 @@
+interface:
+  display_name: "arXiv Paper Radar"
+  short_description: "按领域筛选、阅读全文并评估近期 arXiv 研究论文"
+  default_prompt: "Use $arxiv-paper-radar to review and rank the latest papers in my configured field."
+policy:
+  allow_implicit_invocation: true

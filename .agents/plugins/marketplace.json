@@ -1,0 +1,21 @@
+{
+  "name": "zhenhao-arxiv-tools",
+  "interface": {
+    "displayName": "Zhenhao arXiv Tools"
+  },
+  "plugins": [
+    {
+      "name": "arxiv-watcher",
+      "source": {
+        "source": "url",
+        "url": "https://github.com/Zhenhao526/arxivwatcher.git",
+        "ref": "main"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Research"
+    }
+  ]
+}

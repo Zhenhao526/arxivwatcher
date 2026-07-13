@@ -1,36 +1,40 @@
 # arXiv Watcher
 
-一个轻量的本地 arXiv 论文雷达。它可以按你配置的小领域定时抓取最近论文，按“所有作者引用量之和”排序，生成前 N 篇报告，并提供一个本地可视化面板用于即时搜索和生成每日任务模板。
+一个面向 Codex 的可视化论文雷达。确定性程序负责 arXiv 抓取、时间过滤、缓存、去重和 PDF 文本抽取；`$arxiv-paper-radar` Skill 负责阅读全文、比较相关工作、评估证据与创新性，并把结构化结果展示在本地 Dashboard。
 
-## 功能
+## 核心能力
 
-- 从 arXiv API 获取指定领域最近 `24h / 7d / 30d` 的论文。
-- 用 arXiv 分类和关键词定义小领域，支持内置预设和自定义领域。
-- 优先用 Semantic Scholar 查询作者引用量，必要时用 OpenAlex 作者搜索回退。
-- 按每篇论文所有作者引用量之和排序，展示前 `5 / 10 / 20` 篇。
-- 生成 Markdown 报告，并在 Dashboard 中以 HTML 新标签页打开。
-- 支持生成 macOS `launchd` 定时任务模板，例如每天上午 10 点自动跑一次。
-- 按需对某篇论文下载 PDF、抽取正文，并生成总结素材；配置 OpenAI API key 后可直接生成中文总结。
+- 获取指定领域最近 `24h / 7d / 30d` 的 arXiv 论文。
+- 使用 arXiv 分类、包含词、排除词和自定义查询构建高召回候选集。
+- 生成最多 30 篇的 Agent 评审池，只对较强候选下载和阅读正文。
+- 按相关性、证据、创新性、潜在影响、可复现性、作者弱先验和早期信号评分。
+- 显示推荐理由、主要疑点、评审依据和置信度，不把候选分伪装成论文质量。
+- 在 Dashboard 中收藏、标记已读或隐藏论文；报告、arXiv 和 PDF 均在新标签打开。
+- 配合 Codex Scheduled Tasks 每天运行同一研究流程。
 
-> arXiv 本身不提供作者引用量。这里的排序来自 Semantic Scholar / OpenAlex 的作者指标，是一个实用优先级信号，不是严格作者消歧或论文质量判断。
+## 安装为 Codex 插件
 
-## 环境
-
-- Python 3.9+
-- 必需依赖：无，标准库即可运行抓取、排序、报告和 Dashboard
-- 可选依赖：`pypdf`，用于更稳地抽取 PDF 文本
-- 可选环境变量：
-  - `S2_API_KEY`：Semantic Scholar API key，提高稳定性和限额
-  - `OPENAI_API_KEY`：用于 `summarize` 命令生成中文总结
-  - `OPENAI_MODEL`：覆盖总结模型
-
-安装可选 PDF 解析库：
+将 GitHub 仓库添加为插件 Marketplace：
 
 ```bash
-python3 -m pip install pypdf
+codex plugin marketplace add Zhenhao526/arxivwatcher --ref main
 ```
 
-## 快速开始
+重启 ChatGPT 桌面应用，在 Plugins 中选择 `Zhenhao arXiv Tools`，安装 `arxiv-watcher`。新建一个任务后可直接使用：
+
+```text
+Use $arxiv-paper-radar to review the latest DFT papers from the last 24 hours and return the top 10.
+```
+
+中文请求同样可以触发 Skill，例如：
+
+```text
+使用 $arxiv-paper-radar 搜索近 7 天的 OFDFT 论文，阅读全文后给出最值得阅读的 10 篇。
+```
+
+插件定义位于 [`.codex-plugin/plugin.json`](.codex-plugin/plugin.json)，研究流程位于 [`skills/arxiv-paper-radar/`](skills/arxiv-paper-radar/)。
+
+## 独立运行 Dashboard
 
 ```bash
 git clone https://github.com/Zhenhao526/arxivwatcher.git
@@ -38,124 +42,138 @@ cd arxivwatcher
 python3 -B dashboard_server.py --host 127.0.0.1 --port 8765
 ```
 
-打开：
+打开 `http://127.0.0.1:8765/`。项目要求 Python 3.9+，抓取、缓存、报告和 Dashboard 只使用标准库。
+
+可选安装 `pypdf`，提高没有 `pdftotext` 时的 PDF 抽取成功率：
+
+```bash
+python3 -m pip install pypdf
+```
+
+可选环境变量：
+
+- `S2_API_KEY`：提高 Semantic Scholar 作者查询的稳定性。
+- `OPENAI_API_KEY`：仅供旧的独立 `summarize` 命令使用；通过 Codex Skill 阅读论文不需要再次配置它。
+- `OPENAI_MODEL`：覆盖独立总结命令使用的模型。
+
+## Agent 工作流
+
+Skill 按以下顺序工作：
+
+1. 收集候选论文并生成机器可读 JSON。
+2. 从标题和摘要快速筛选评审池。
+3. 下载 PDF，必要时回退到 arXiv HTML。
+4. 阅读核心方法、实验、基线、限制和相关工作。
+5. 写入并校验结构化评审 JSON。
+6. 按内容评分生成最终 Top N 报告。
+
+为保证交互速度，Dashboard 搜索只使用已有作者指标缓存；Skill 的完整评审流程会按需刷新外部作者数据。作者先验始终只占最终评分的 5%。
+
+评分权重：
 
 ```text
-http://127.0.0.1:8765/
+30% 个人/领域相关性
+20% 证据与方法可靠性
+15% 实质创新性
+15% 潜在影响
+10% 可复现性
+ 5% 作者相关领域弱先验
+ 5% 早期外部信号
 ```
 
-Dashboard 里可以做两件事：
+总分由校验程序根据固定权重计算。作者历史引用使用对数缩放、只取前两位高值并封顶，因此不会因为作者数量增加而线性膨胀。
 
-- **每日推送**：选择领域、时间、窗口和数量，生成 macOS `launchd` 模板。
-- **即时搜索**：选择领域、数量 `5/10/20`、时间窗口 `24h/7d/30d`，也可以输入额外关键词，按作者引用量总和排序展示。
+## 每日定时评审
 
-报告链接、arXiv 链接和 PDF 链接都会在新标签页打开，避免离开当前可视化结果。
+在 Dashboard 左侧选择领域、时间、窗口和数量，点击“生成定时任务”，复制生成的 Codex 提示。然后在 Codex/ChatGPT 桌面应用中创建 Scheduled Task。
 
-## 命令行使用
+例如每天上午 10 点运行：
 
-抓取 DFT 领域近 24 小时论文并输出前 10 篇：
+```text
+Use $arxiv-paper-radar every day at 10:00 Asia/Shanghai. Review papers from config.dft.toml published in the last 24 hours. Build a candidate pool, read the strongest papers, save validated reviews, and return the top 10 with basic information, reasons, concerns, and confidence. Keep detailed summaries available on demand.
+```
+
+Dashboard 仍会生成 macOS `launchd` 模板作为仅抓取元数据的备用方案；完整的论文阅读与判断应由 Codex Scheduled Task 执行。
+
+## 命令行
+
+生成 20 篇 DFT 候选集：
 
 ```bash
-python3 -B arxiv_watcher.py run --config config.dft.toml --since-hours 24 --top-n 10
+python3 arxiv_watcher.py collect --config config.dft.toml --since-hours 24 --top-n 20
 ```
 
-抓取 OFDFT 领域近 7 天论文并输出前 20 篇：
+为一篇论文生成全文评审包：
 
 ```bash
-python3 -B arxiv_watcher.py run --config config.ofdft.toml --since-hours 168 --top-n 20
+python3 arxiv_watcher.py packet 2607.01234 --config config.dft.toml
 ```
 
-对某篇论文按需生成总结素材或总结：
+校验并保存 Agent 评审：
 
 ```bash
-python3 -B arxiv_watcher.py summarize 2607.01234 --config config.dft.toml
+python3 arxiv_watcher.py record-review 2607.01234 \
+  --config config.dft.toml \
+  --input review-draft.json
 ```
 
-没有 `OPENAI_API_KEY` 时，总结命令会生成一个可直接交给 Codex/ChatGPT 的总结 prompt；有 key 时会调用 OpenAI Responses API 生成中文总结。
+从候选集生成最终报告：
+
+```bash
+python3 arxiv_watcher.py finalize \
+  --candidates .arxiv-watcher/candidates/2026-07-13_100000_config.dft.json \
+  --top-n 10
+```
+
+原有的元数据报告命令仍然可用：
+
+```bash
+python3 arxiv_watcher.py run --config config.ofdft.toml --since-hours 168 --top-n 10
+```
 
 ## 领域配置
 
-每个领域是一个 TOML 配置文件，例如：
+领域使用 TOML 文件定义：
 
 ```toml
 [run]
 since_hours = 24
 top_n = 10
 max_results_per_category = 250
-exclude_previously_reported = true
 data_dir = "data_dft"
 report_dir = "reports_dft"
-timezone = "Asia/Shanghai"
 
 [[topics]]
 name = "dft"
 enabled = true
 categories = ["physics.chem-ph", "physics.comp-ph", "cond-mat.mtrl-sci"]
-include_keywords = ["density functional theory", "dft", "kohn-sham"]
+include_keywords = ["density functional theory", "dft", "kohn-sham", "ofdft"]
 exclude_keywords = ["discrete fourier transform"]
 min_keyword_matches = 1
 ```
 
-建议：
+内置 DFT、OFDFT、电子结构、量子化学、材料机器学习、催化、电池材料、机器人学习和 LLM Agents 等预设。Dashboard 中创建的自定义领域会保存为 `config.custom-*.toml`。
 
-- `categories` 用来高召回抓取 arXiv 分类。
-- `include_keywords` 用来把大类缩小到你真正关心的小方向。
-- `exclude_keywords` 用来排除同缩写、同名但无关的方向。
-- `min_keyword_matches = 0` 可以只按 arXiv 分类抓取，不做关键词过滤。
+## 本地数据
 
-当前内置预设包括：
+以下运行产物默认被 Git 忽略：
 
-- `config.dft.toml`
-- `config.ofdft.toml`
-- `config.electronic-structure.toml`
-- `config.quantum-chemistry.toml`
-- `config.materials-ml.toml`
-- `config.catalysis.toml`
-- `config.battery-materials.toml`
-- `config.robot-learning.toml`
-- `config.llm-agents.toml`
+- `.arxiv-watcher/candidates/`：候选集。
+- `.arxiv-watcher/packets/`：全文评审包。
+- `.arxiv-watcher/reviews/`：结构化 Agent 评审。
+- `.arxiv-watcher/feedback.json`：收藏、已读和隐藏状态。
+- `data*/`：论文元数据、作者指标和 PDF 缓存。
+- `reports*/`：候选报告和 Agent 报告。
+- `logs/`、`examples/generated/`：定时任务运行产物。
 
-在 Dashboard 的“自定义领域”里创建的新领域会保存为 `config.custom-*.toml`，之后也会出现在领域下拉框里。
+这些文件不会随 Git 推送；跨设备迁移配置和插件代码时保持仓库干净，若需要同步个人阅读状态，可单独备份 `.arxiv-watcher/`。
 
-## 每日定时运行
-
-最方便的方式是在 Dashboard 里选择领域和时间，然后点击“生成任务模板”。它会在 `examples/generated/` 下生成一个适配当前机器路径的 `.plist`。
-
-macOS 安装示例：
+## 测试
 
 ```bash
-mkdir -p ~/Library/LaunchAgents
-cp examples/generated/com.local.arxiv-watcher.config-dft.plist ~/Library/LaunchAgents/
-launchctl load ~/Library/LaunchAgents/com.local.arxiv-watcher.config-dft.plist
+python3 -m unittest discover -s tests -v
+python3 -m py_compile arxiv_watcher.py dashboard_server.py
+node --check web/app.js
 ```
 
-如果不使用 Dashboard，也可以参考 `examples/com.local.arxiv-watcher.plist`，把里面的 `/ABSOLUTE/PATH/TO/arxivwatcher` 改成仓库的实际绝对路径。
-
-cron 示例：
-
-```cron
-0 10 * * * cd /ABSOLUTE/PATH/TO/arxivwatcher && /usr/bin/python3 -B arxiv_watcher.py run --config config.dft.toml --since-hours 24 --top-n 10
-```
-
-## 输出目录
-
-这些目录是本地运行产物，默认已被 `.gitignore` 排除：
-
-- `data*/watcher.sqlite3`：论文、作者指标和已报告记录缓存
-- `reports*/*.md`：每次抓取生成的报告
-- `reports*/summaries/*.md`：按需生成的论文总结或总结 prompt
-- `data*/pdfs/*.pdf`：按需下载的 PDF
-- `logs/`：定时任务日志
-- `examples/generated/`：Dashboard 生成的本机 launchd 模板
-
-## 排序指标
-
-默认排序分数：
-
-```text
-paper_author_citations = sum(author citationCount/cited_by_count for all authors)
-```
-
-同分时按论文发布时间倒序。
-
-这个指标会偏向高引用作者或成熟团队，适合先快速捕捉“可能值得读”的新论文。后续可以继续加入主题相关性、代码链接、摘要 novelty、机构白名单、人工反馈等指标。
+Lucide 图标库以固定版本内置在 `web/` 中，许可证见 `web/lucide.LICENSE`。项目本身采用 MIT License。
