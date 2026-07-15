@@ -1196,6 +1196,22 @@ def has_usable_packet_text(content: str) -> bool:
     return len(full_text) > 2000 and not full_text.startswith("[Full text extraction failed.")
 
 
+def extract_paper_text(paper: Paper, pdf_dir: Path) -> tuple[str, str]:
+    full_text = ""
+    extractor = "none"
+    try:
+        pdf_path = download_pdf(paper, pdf_dir)
+        full_text, extractor = extract_pdf_text(pdf_path)
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError):
+        pass
+    if full_text.strip():
+        return full_text, extractor
+    try:
+        return fetch_arxiv_html_text(paper)
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError):
+        return "", "none"
+
+
 def packet_command(args: argparse.Namespace) -> None:
     config_path = Path(args.config).expanduser().resolve()
     base_dir = config_path.parent
@@ -1207,13 +1223,7 @@ def packet_command(args: argparse.Namespace) -> None:
     enrich_author_citations(conn, config, [paper])
     since_hours = int(args.since_hours or config.get("run", {}).get("since_hours", 24))
     score_metadata_candidate(paper, since_hours)
-    pdf_path = download_pdf(paper, data_dir / "pdfs")
-    full_text, extractor = extract_pdf_text(pdf_path)
-    if not full_text.strip():
-        try:
-            full_text, extractor = fetch_arxiv_html_text(paper)
-        except (urllib.error.URLError, TimeoutError):
-            full_text, extractor = "", "none"
+    full_text, extractor = extract_paper_text(paper, data_dir / "pdfs")
     max_chars = int(args.max_chars or config.get("summary", {}).get("max_pdf_chars", 70000))
     default_path = state_dir(base_dir) / "packets" / f"{safe_arxiv_filename(paper.arxiv_id)}.md"
     output_path = Path(args.output).expanduser().resolve() if args.output else default_path
@@ -1510,13 +1520,7 @@ def summarize_command(args: argparse.Namespace) -> None:
     data_dir, report_dir = ensure_dirs(config, base_dir)
     conn = connect_db(data_dir)
     paper = load_paper_from_db(conn, args.arxiv_id)
-    pdf_path = download_pdf(paper, data_dir / "pdfs")
-    pdf_text, extractor = extract_pdf_text(pdf_path)
-    if not pdf_text.strip():
-        try:
-            pdf_text, extractor = fetch_arxiv_html_text(paper)
-        except (urllib.error.URLError, TimeoutError):
-            pdf_text, extractor = "", "none"
+    pdf_text, extractor = extract_paper_text(paper, data_dir / "pdfs")
     summary_cfg = config.get("summary", {})
     max_chars = int(summary_cfg.get("max_pdf_chars", 70000))
     model = str(args.model or os.environ.get("OPENAI_MODEL") or summary_cfg.get("model", "gpt-4.1-mini"))

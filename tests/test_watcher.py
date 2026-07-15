@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 import arxiv_watcher as watcher
 
@@ -110,6 +111,20 @@ class ScoringTests(unittest.TestCase):
 
 
 class StateTests(unittest.TestCase):
+    def test_html_fallback_runs_when_pdf_is_not_available(self) -> None:
+        paper = make_paper()
+        html_text = "full paper text " * 200
+        with tempfile.TemporaryDirectory() as raw_dir:
+            with mock.patch.object(watcher, "download_pdf", side_effect=OSError("PDF not ready")):
+                with mock.patch.object(
+                    watcher,
+                    "fetch_arxiv_html_text",
+                    return_value=(html_text, "arxiv-html"),
+                ):
+                    text, extractor = watcher.extract_paper_text(paper, Path(raw_dir))
+        self.assertEqual(html_text, text)
+        self.assertEqual("arxiv-html", extractor)
+
     def test_usable_packet_detection_prevents_empty_overwrite(self) -> None:
         packet = "# Review packet\n\n## Full text\n\n" + ("evidence " * 300)
         self.assertTrue(watcher.has_usable_packet_text(packet))
